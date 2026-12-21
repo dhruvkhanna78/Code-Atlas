@@ -37,28 +37,84 @@ const EDGE_COLORS: Record<GraphEdgeType, string> = {
   contains: '#64748b',
 };
 
-/** layer(file) = max(layer(importer)) + 1, capped iterations for cycles */
+/**
+ * Cycle-safe hierarchical layering via BFS from entry files (no incoming imports).
+ * Depth is capped so huge chains / cycles never inflate the canvas height.
+ */
 function computeFileLayers(graph: GraphData): Map<string, number> {
   const fileIds: string[] = [];
+  const targets = new Map<string, string[]>();
   const importers = new Map<string, string[]>();
+
   for (const n of graph.nodes) {
-    if (n.type === 'file') { fileIds.push(n.id); importers.set(n.id, []); }
-  }
-  for (const e of graph.edges) {
-    if (e.type === 'imports') importers.get(e.target)?.push(e.source);
-  }
-  const layer = new Map<string, number>();
-  for (const f of fileIds) layer.set(f, 0);
-  for (let iter = 0; iter < fileIds.length; iter++) {
-    let changed = false;
-    for (const f of fileIds) {
-      const imps = importers.get(f) ?? [];
-      if (imps.length === 0) continue;
-      const m = Math.max(...imps.map(i => layer.get(i) ?? 0));
-      if (m + 1 > (layer.get(f) ?? 0)) { layer.set(f, m + 1); changed = true; }
+    if (n.type === 'file') {
+      fileIds.push(n.id);
+      targets.set(n.id, []);
+      importers.set(n.id, []);
     }
-    if (!changed) break;
   }
+
+  for (const e of graph.edges) {
+    if (e.type !== 'imports') continue;
+    if (targets.has(e.source) && targets.has(e.target)) {
+      targets.get(e.source)!.push(e.target);
+      importers.get(e.target)!.push(e.source);
+    }
+  }
+
+  const layer = new Map<string, number>();
+  const queue: string[] = [];
+
+  // Entry files: nobody imports them -> layer 0
+  for (const f of fileIds) {
+    if ((importers.get(f) ?? []).length === 0) {
+      layer.set(f, 0);
+      queue.push(f);
+    }
+  }
+
+  // Pure cycles (no roots) -> seed first file at 0
+  if (queue.length === 0 && fileIds.length > 0) {
+    layer.set(fileIds[0], 0);
+    queue.push(fileIds[0]);
+  }
+
+  // BFS forward: importer -> imported
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    const currLayer = layer.get(curr)!;
+    for (const next of targets.get(curr) ?? []) {
+      if (!layer.has(next)) {
+        layer.set(next, currLayer + 1);
+        queue.push(next);
+      }
+    }
+  }
+
+  // Disconnected / unvisited cycle components
+  for (const f of fileIds) {
+    if (!layer.has(f)) {
+      layer.set(f, 0);
+      const q2 = [f];
+      while (q2.length > 0) {
+        const c = q2.shift()!;
+        const cl = layer.get(c)!;
+        for (const nxt of targets.get(c) ?? []) {
+          if (!layer.has(nxt)) {
+            layer.set(nxt, cl + 1);
+            q2.push(nxt);
+          }
+        }
+      }
+    }
+  }
+
+  // Cap depth so very deep chains don't become 50 rows tall
+  const MAX_LAYER = 6;
+  for (const [id, l] of layer.entries()) {
+    if (l > MAX_LAYER) layer.set(id, MAX_LAYER);
+  }
+
   return layer;
 }
 
@@ -66,59 +122,111 @@ export function buildFlowElements(
   graph: GraphData,
   highlight?: HighlightSets,
 ): { nodes: Node[]; edges: Edge[] } {
-  const fileNodes = graph.nodes.filter((n): n is GraphNode & { type: 'file' } => n.type === 'file');
-  const symbolNodes = graph.nodes.filter(n => n.type === 'symbol');
+  const fileNodes = graph.nodes.filter(
+    (n): n is GraphNode & { type: 'file' } => n.type === 'file',
+  );
+  const symbolNodes = graph.nodes.filter((n) => n.type === 'symbol');
 
   const fileLayers = computeFileLayers(graph);
   const maxLayer = Math.max(0, ...Array.from(fileLayers.values()));
 
-  // Files per layer, sorted by path
   const filesByLayer = new Map<number, typeof fileNodes>();
   for (const f of fileNodes) {
     const l = fileLayers.get(f.id) ?? 0;
     if (!filesByLayer.has(l)) filesByLayer.set(l, []);
     filesByLayer.get(l)!.push(f);
   }
-  for (const arr of filesByLayer.values()) arr.sort((a, b) => a.filePath.localeCompare(b.filePath));
 
-  // Symbols per file path (NOT node id — keyed by filePath)
+  const priority = (id: string): number => {
+    if (!highlight) return 0;
+    if (highlight.roots.has(id)) return 1;
+    if (highlight.direct.has(id)) return 2;
+    if (highlight.transitive.has(id)) return 3;
+    return 4;
+  };
+
+  for (const arr of filesByLayer.values()) {
+    arr.sort((a, b) => {
+      const pa = priority(a.id);
+      const pb = priority(b.id);
+      if (pa !== pb) return pa - pb;
+      return a.filePath.localeCompare(b.filePath);
+    });
+  }
+
   const symbolsByFile = new Map<string, typeof symbolNodes>();
   for (const s of symbolNodes) {
     if (!symbolsByFile.has(s.filePath)) symbolsByFile.set(s.filePath, []);
     symbolsByFile.get(s.filePath)!.push(s);
   }
-  for (const arr of symbolsByFile.values()) arr.sort((a, b) => (a.startLine ?? 0) - (b.startLine ?? 0));
-
-  const xGap = 260;
-  const symbolYGap = 80;
-  const fileYBase = 80;
-  const layerGap = 120;
-
-  const layerHeight = new Map<number, number>();
-  for (const [l, files] of filesByLayer) {
-    const maxSyms = Math.max(0, ...files.map(f => symbolsByFile.get(f.filePath)?.length ?? 0));
-    layerHeight.set(l, 100 + maxSyms * symbolYGap + layerGap);
+  for (const arr of symbolsByFile.values()) {
+    arr.sort((a, b) => {
+      const pa = priority(a.id);
+      const pb = priority(b.id);
+      if (pa !== pb) return pa - pb;
+      return (a.startLine ?? 0) - (b.startLine ?? 0);
+    });
   }
 
-  const layerY = new Map<number, number>();
-  let acc = fileYBase;
-  for (let l = 0; l <= maxLayer; l++) {
-    layerY.set(l, acc);
-    acc += layerHeight.get(l) ?? layerGap;
-  }
+  // Compact cell / spacing constants
+  const cellWidth = 200;
+  const gapX = 22;
+  const maxColsPerLayer = 6;
+  const symbolOffsetY = 40;
+  const symbolStepY = 28;
+  const rowInnerGap = 26;
+  const layerGap = 44;
 
   const positions = new Map<string, { x: number; y: number }>();
+  let currentY = 20;
+
   for (let l = 0; l <= maxLayer; l++) {
     const files = filesByLayer.get(l) ?? [];
-    files.forEach((file, idx) => {
-      const x = idx * xGap;
-      const y = layerY.get(l) ?? 0;
-      positions.set(file.id, { x, y });
-      const syms = symbolsByFile.get(file.filePath) ?? [];
-      syms.forEach((sym, sIdx) => {
-        positions.set(sym.id, { x, y: y + 60 + sIdx * symbolYGap });
+    if (files.length === 0) continue;
+
+    const cols = Math.min(files.length, maxColsPerLayer);
+
+    for (let i = 0; i < files.length; i += cols) {
+      const chunk = files.slice(i, i + cols);
+
+      let maxSymsInRow = 0;
+      for (const f of chunk) {
+        const count = symbolsByFile.get(f.filePath)?.length ?? 0;
+        if (count > maxSymsInRow) maxSymsInRow = count;
+      }
+
+      const rowHeight = Math.max(
+        74,
+        symbolOffsetY + maxSymsInRow * symbolStepY + 18,
+      );
+
+      chunk.forEach((file, idx) => {
+        const x = 20 + idx * (cellWidth + gapX);
+        const y = currentY;
+        positions.set(file.id, { x, y });
+
+        const syms = symbolsByFile.get(file.filePath) ?? [];
+        syms.forEach((sym, sIdx) => {
+          positions.set(sym.id, {
+            x: x + 10,
+            y: y + symbolOffsetY + sIdx * symbolStepY,
+          });
+        });
       });
-    });
+
+      currentY += rowHeight + rowInnerGap;
+    }
+
+    currentY += layerGap;
+  }
+
+  // Orphan symbols fallback
+  let orphanX = 20;
+  for (const s of symbolNodes) {
+    if (!positions.has(s.id)) {
+      positions.set(s.id, { x: orphanX, y: currentY });
+      orphanX += cellWidth;
+    }
   }
 
   const nodes: Node[] = graph.nodes.map((node) => {
@@ -152,9 +260,13 @@ export function buildFlowElements(
         }, displayLabel),
       },
       style: {
-        background: bg, border: `1.5px solid ${border}`, color: text,
-        borderRadius: node.type === 'file' ? 8 : 16,
-        padding: '8px 12px', fontSize: 12, width: 220,
+        background: bg,
+        border: `1.5px solid ${border}`,
+        color: text,
+        borderRadius: node.type === 'file' ? 8 : 12,
+        padding: node.type === 'file' ? '6px 10px' : '2px 6px',
+        fontSize: node.type === 'file' ? 11 : 9,
+        width: node.type === 'file' ? 190 : 168,
       },
     };
   });
@@ -167,12 +279,13 @@ export function buildFlowElements(
     markerEnd: {
       type: MarkerType.ArrowClosed,
       color: EDGE_COLORS[edge.type] ?? '#64748b',
-      width: 12, height: 12,
+      width: 10,
+      height: 10,
     },
     style: {
       stroke: EDGE_COLORS[edge.type] ?? '#64748b',
-      strokeWidth: edge.type === 'contains' ? 1 : 1.75,
-      opacity: edge.type === 'contains' ? 0.45 : 0.85,
+      strokeWidth: edge.type === 'contains' ? 1 : 1.5,
+      opacity: edge.type === 'contains' ? 0.25 : 0.8,
     },
   }));
 

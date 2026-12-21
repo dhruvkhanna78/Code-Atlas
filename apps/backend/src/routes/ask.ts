@@ -36,6 +36,7 @@ export function createAskRouter(
           record,
           req.body?.question,
           req.body?.language,
+          req.body?.history,
         );
         res.json(result);
       } catch (err) {

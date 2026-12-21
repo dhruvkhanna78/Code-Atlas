@@ -1,4 +1,9 @@
-import type { AskLanguage, AskResponse, Citation } from '@code-atlas/shared';
+import type {
+  AskHistoryItem,
+  AskLanguage,
+  AskResponse,
+  Citation,
+} from '@code-atlas/shared';
 import { AppError } from '../errors.js';
 import type { StoredRepo } from '../store/repoStore.js';
 import { chunkRepositoryFiles, type CodeChunk } from './chunker.js';
@@ -18,6 +23,114 @@ interface RawCitation {
   startLine?: unknown;
   endLine?: unknown;
   symbolName?: unknown;
+}
+
+function isBroadOverviewQuestion(q: string): boolean {
+  return /\b(overview|project|repo|repository|structure|architecture|summary|summarize|explain|kaise kaam|kya karta|brief|short)\b/i.test(
+    q,
+  );
+}
+
+function buildRepoOverview(record: StoredRepo): string {
+  const byDir = new Map<string, string[]>();
+  for (const f of record.files) {
+    const parts = f.path.replace(/\\/g, '/').split('/');
+    const dir = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
+    const base = parts[parts.length - 1] ?? f.path;
+    if (!byDir.has(dir)) byDir.set(dir, []);
+    byDir.get(dir)!.push(base);
+  }
+
+  const lines: string[] = [];
+  lines.push(`Repository: ${record.owner}/${record.name}`);
+  lines.push(
+    `Files: ${record.files.length} · Symbols: ${record.parsedFiles.reduce(
+      (n, p) => n + p.symbols.length,
+      0,
+    )}`,
+  );
+  lines.push('Directory & file tree (top-level layout):');
+
+  const dirs = [...byDir.keys()].sort();
+  for (const dir of dirs.slice(0, 40)) {
+    const files = byDir.get(dir)!.sort();
+    lines.push(
+      `  ${dir}/ (${files.length}): ${files.slice(0, 8).join(', ')}${files.length > 8 ? ', …' : ''
+      }`,
+    );
+  }
+  if (dirs.length > 40) {
+    lines.push(`  … and ${dirs.length - 40} more directories`);
+  }
+
+  const exported = record.parsedFiles
+    .flatMap((p) =>
+      p.symbols
+        .filter((s) => s.exported)
+        .map((s) => `${s.name} (${s.kind}) — ${s.filePath}:${s.startLine}`),
+    )
+    .slice(0, 30);
+
+  if (exported.length > 0) {
+    lines.push('');
+    lines.push('Exported symbols (sample):');
+    for (const s of exported) lines.push(`  - ${s}`);
+  }
+
+  return lines.join('\n');
+}
+
+function extractFollowUpContext(
+  history: AskHistoryItem[] | undefined,
+  currentQuestion: string,
+): { activeFiles: string[]; anchorQuestion: string | null; isFollowUp: boolean } {
+  const safeHistory = history ?? [];
+  const qLower = currentQuestion.toLowerCase();
+
+  const activeFiles: string[] = [];
+  for (let i = safeHistory.length - 1; i >= 0; i -= 1) {
+    const item = safeHistory[i];
+    if (item.role === 'assistant' && item.citedFiles) {
+      for (const f of item.citedFiles) {
+        if (!activeFiles.includes(f)) activeFiles.push(f);
+      }
+      if (activeFiles.length >= 6) break;
+    }
+  }
+
+  let anchorQuestion: string | null = null;
+  for (let i = safeHistory.length - 1; i >= 0; i -= 1) {
+    const item = safeHistory[i];
+    if (item.role !== 'user') continue;
+    const t = item.content.trim();
+    const pureMeta =
+      /^(hinglish|hindi|english|iso|isko)?\s*(mein|me)?\s*(samjhao|batao|explain|short|brief|detail)?\s*$/i.test(
+        t,
+      ) || /^(can i|kya main|follow up)/i.test(t);
+    if (!pureMeta && t.length > 10) {
+      anchorQuestion = t;
+      break;
+    }
+  }
+
+  const mentionsActiveFile = activeFiles.some((f) => {
+    const base = f
+      .split('/')
+      .pop()
+      ?.toLowerCase()
+      .replace(/\.(tsx?|jsx?)$/, '');
+    return Boolean(base && qLower.includes(base));
+  });
+
+  const followUpSignals =
+    /\b(hinglish|hindi|english|samjhao|batao|short|brief|detail|iso|isko|is file|us file|ye file|same|continue|aur|further|I was talking about|shapes?|objects?|matlab|kaise manage|kaise kaam)\b/i;
+
+  const isFollowUp =
+    !mentionsActiveFile &&
+    (followUpSignals.test(currentQuestion) ||
+      (activeFiles.length > 0 && currentQuestion.trim().split(/\s+/).length <= 8));
+
+  return { activeFiles, anchorQuestion, isFollowUp };
 }
 
 export function validateCitations(
@@ -87,14 +200,16 @@ function parseLlmJson(rawText: string): { answer: string; citations: unknown } {
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '')
     .trim();
+
   try {
     const parsed = JSON.parse(cleaned) as RawLlmOutput;
     if (typeof parsed.answer === 'string') {
       return { answer: parsed.answer, citations: parsed.citations };
     }
   } catch {
-    // Fall back to returning plain text if model didn't emit strict JSON
+    // Fall back to plain text if the model didn't emit strict JSON.
   }
+
   return { answer: rawText, citations: [] };
 }
 
@@ -127,14 +242,16 @@ export class AskService {
 
     try {
       const vectors = await this.embeddingProvider.embedDocuments(
-        chunks.map((c) => `${c.filePath}${c.symbolName ? ` (${c.symbolName})` : ''}\n${c.content}`),
+        chunks.map(
+          (c) =>
+            `${c.filePath}${c.symbolName ? ` (${c.symbolName})` : ''}\n${c.content}`,
+        ),
       );
       for (let i = 0; i < chunks.length; i += 1) {
         chunks[i].embedding = vectors[i];
       }
       record.embeddingsReady = true;
     } catch (err) {
-      // Never fail ingestion if Gemini embeddings fail; keyword retrieval stays active.
       console.warn(
         '[code-atlas-backend] Embedding generation failed; falling back to keyword retrieval:',
         err instanceof Error ? err.message : String(err),
@@ -146,6 +263,7 @@ export class AskService {
     record: StoredRepo,
     question: unknown,
     requestedLanguage?: AskLanguage,
+    history?: AskHistoryItem[],
   ): Promise<AskResponse> {
     if (typeof question !== 'string' || question.trim().length === 0) {
       throw new AppError('BAD_REQUEST', 400, 'Question text is required.');
@@ -166,10 +284,29 @@ export class AskService {
     const trimmedQuestion = question.trim();
     const language = detectLanguage(trimmedQuestion, requestedLanguage);
 
+    const { activeFiles, anchorQuestion, isFollowUp } = extractFollowUpContext(
+      history,
+      trimmedQuestion,
+    );
+
+    let retrievalQuery = trimmedQuestion;
+    if (isFollowUp) {
+      const parts = [trimmedQuestion];
+      if (anchorQuestion && anchorQuestion.toLowerCase() !== trimmedQuestion.toLowerCase()) {
+        parts.push(anchorQuestion);
+      }
+      if (activeFiles.length > 0) {
+        parts.push(
+          activeFiles.map((f) => f.split('/').pop() ?? f).join(' '),
+        );
+      }
+      retrievalQuery = parts.join(' ');
+    }
+
     let queryEmbedding: number[] | undefined;
     if (this.embeddingProvider && record.embeddingsReady) {
       try {
-        queryEmbedding = await this.embeddingProvider.embedQuery(trimmedQuestion);
+        queryEmbedding = await this.embeddingProvider.embedQuery(retrievalQuery);
       } catch (err) {
         console.warn(
           '[code-atlas-backend] Query embedding failed; using keyword retrieval:',
@@ -178,16 +315,29 @@ export class AskService {
       }
     }
 
-    const retrieved = retrieveChunks(record.chunks, trimmedQuestion, {
+    const retrieved = retrieveChunks(record.chunks, retrievalQuery, {
       queryEmbedding,
       topK: 8,
+      maxPerFile: 2,
+      preferredFiles: isFollowUp ? activeFiles : undefined,
     });
+
+    const distinctFiles = new Set(retrieved.map((r) => r.chunk.filePath)).size;
+    const needsOverview =
+      isBroadOverviewQuestion(trimmedQuestion) && !isFollowUp
+        ? true
+        : distinctFiles < 2 && !isFollowUp;
+
+    const repoOverview = needsOverview ? buildRepoOverview(record) : undefined;
 
     const { systemInstruction, userPrompt } = buildQaPrompt(
       `${record.owner}/${record.name}`,
       trimmedQuestion,
       language,
       retrieved,
+      repoOverview,
+      history,
+      isFollowUp ? activeFiles : undefined,
     );
 
     let rawAnswer: string;
@@ -201,7 +351,8 @@ export class AskService {
       throw new AppError(
         'AI_UNAVAILABLE',
         503,
-        `Gemini Q&A request failed: ${err instanceof Error ? err.message : String(err)}`,
+        `Gemini Q&A request failed: ${err instanceof Error ? err.message : String(err)
+        }`,
       );
     }
 

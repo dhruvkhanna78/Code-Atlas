@@ -36,9 +36,16 @@ export interface IngestRepoResponse {
 
 export type AskLanguage = 'en' | 'hi' | 'hinglish';
 
+export interface AskHistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+  citedFiles?: string[];
+}
+
 export interface AskRequest {
   question: string;
   language?: AskLanguage;
+  history?: AskHistoryItem[];
 }
 
 export interface Citation {
