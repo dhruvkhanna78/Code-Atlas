@@ -32,8 +32,8 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800 bg-slate-900/90 px-6 py-4 space-y-3">
+    <div className="h-screen overflow-hidden flex flex-col bg-slate-950 text-slate-100">
+      <header className="shrink-0 border-b border-slate-800 bg-slate-900/90 px-6 py-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-xl font-semibold tracking-tight text-white">
@@ -58,8 +58,8 @@ export default function App() {
         <StatusBar health={health} repo={repo} error={error} />
       </header>
 
-      <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 min-h-0">
-        <section className="lg:col-span-8 min-h-[520px]">
+      <main className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 overflow-y-auto lg:overflow-hidden">
+        <section className="lg:col-span-8 h-[500px] lg:h-full min-h-0 flex flex-col overflow-hidden">
           <GraphView
             graph={graph}
             viewMode={viewMode}
@@ -68,43 +68,43 @@ export default function App() {
           />
         </section>
 
-        <aside className="lg:col-span-4 flex flex-col rounded-xl border border-slate-800 bg-slate-900 overflow-hidden">
-          <div className="flex border-b border-slate-800 text-xs font-medium">
+        <aside className="lg:col-span-4 min-h-0 flex flex-col rounded-xl border border-slate-800 bg-slate-900 overflow-hidden">
+          <div className="shrink-0 flex border-b border-slate-800 text-xs font-medium">
             <button
               type="button"
               onClick={() => setRightTab('ask')}
-              className={`flex-1 py-2.5 ${
-                rightTab === 'ask'
+              className={`flex-1 py-2.5 ${rightTab === 'ask'
                   ? 'border-b-2 border-sky-500 text-sky-400 bg-slate-900'
                   : 'text-slate-400 hover:text-slate-200'
-              }`}
+                }`}
             >
               Ask Codebase
             </button>
             <button
               type="button"
               onClick={() => setRightTab('impact')}
-              className={`flex-1 py-2.5 ${
-                rightTab === 'impact'
+              className={`flex-1 py-2.5 ${rightTab === 'impact'
                   ? 'border-b-2 border-sky-500 text-sky-400 bg-slate-900'
                   : 'text-slate-400 hover:text-slate-200'
-              }`}
+                }`}
             >
               Change Impact
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4">
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-4">
             {rightTab === 'ask' ? (
               <AskPanel repoId={repo?.id ?? null} />
             ) : (
-              <ImpactPanel
-                repoId={repo?.id ?? null}
-                files={files}
-                symbols={symbols}
-                result={impactResult}
-                onResult={setImpactResult}
-              />
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                <ImpactPanel
+                  repoId={repo?.id ?? null}
+                  files={files}
+                  symbols={symbols}
+                  result={impactResult}
+                  onResult={setImpactResult}
+                />
+              </div>
             )}
           </div>
         </aside>

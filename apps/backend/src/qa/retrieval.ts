@@ -12,13 +12,11 @@ const STOP_WORDS = new Set([
   'the', 'a', 'an', 'is', 'are', 'was', 'were', 'in', 'on', 'at', 'to', 'for',
   'of', 'and', 'or', 'how', 'what', 'where', 'which', 'who', 'why', 'does', 'do',
   'this', 'that', 'it', 'with', 'from', 'by', 'as', 'be', 'can', 'me',
-  // Common Hindi/Hinglish glue words
   'hai', 'hain', 'kya', 'ka', 'ki', 'ke', 'ko', 'se', 'mein', 'aur', 'ya',
-  'yeh', 'woh', 'kaise', 'batao', 'samjhao', 'karo', 'karta', 'karti',
+  'yeh', 'woh', 'kaise', 'batao', 'samjhao', 'karo', 'karta', 'karti', 'iso', 'isko',
 ]);
 
 export function tokenize(text: string): string[] {
-  // Split camelCase boundaries before lowercasing
   const expanded = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
   return expanded
     .toLowerCase()
@@ -34,40 +32,33 @@ function computeKeywordScore(queryTokens: string[], chunk: CodeChunk): number {
 
   let score = 0;
   for (const token of queryTokens) {
-    if (symbolLower.includes(token)) {
-      score += 3.0;
-    }
-    if (pathLower.includes(token)) {
-      score += 1.5;
-    }
-    // Count occurrences with diminishing returns
+    if (symbolLower.includes(token)) score += 3.0;
+    if (pathLower.includes(token)) score += 1.5;
     let count = 0;
     let idx = contentLower.indexOf(token);
     while (idx !== -1 && count < 10) {
       count += 1;
       idx = contentLower.indexOf(token, idx + token.length);
     }
-    if (count > 0) {
-      score += 1 + Math.log(count);
-    }
+    if (count > 0) score += 1 + Math.log(count);
   }
   return score;
 }
 
-/**
- * In-memory hybrid vector + keyword retrieval.
- * Falls back cleanly to keyword-only ranking if embeddings are unavailable.
- */
 export function retrieveChunks(
   chunks: CodeChunk[],
   query: string,
   options: {
     queryEmbedding?: number[];
     topK?: number;
+    maxPerFile?: number;
+    preferredFiles?: string[];
   } = {},
 ): RetrievedChunk[] {
   if (chunks.length === 0) return [];
   const topK = options.topK ?? 8;
+  const maxPerFile = options.maxPerFile ?? 2;
+  const preferredSet = new Set(options.preferredFiles ?? []);
   const queryTokens = tokenize(query);
   const useVectors =
     Array.isArray(options.queryEmbedding) &&
@@ -89,9 +80,14 @@ export function retrieveChunks(
   const scored: RetrievedChunk[] = raw.map((item) => {
     const normKeyword = maxKeyword > 0 ? item.keywordScore / maxKeyword : 0;
     const normVector = maxVector > 0 ? item.vectorScore / maxVector : 0;
-    const score = useVectors
+    let score = useVectors
       ? 0.65 * normVector + 0.35 * normKeyword
       : normKeyword;
+
+    if (preferredSet.has(item.chunk.filePath)) {
+      score = Math.min(1.5, score + 0.35);
+    }
+
     return {
       chunk: item.chunk,
       score,
@@ -101,5 +97,26 @@ export function retrieveChunks(
   });
 
   scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, topK);
+
+  const picked: RetrievedChunk[] = [];
+  const perFileCount = new Map<string, number>();
+
+  for (const item of scored) {
+    if (picked.length >= topK) break;
+    const count = perFileCount.get(item.chunk.filePath) ?? 0;
+    if (count >= maxPerFile) continue;
+    perFileCount.set(item.chunk.filePath, count + 1);
+    picked.push(item);
+  }
+
+  if (picked.length < topK) {
+    const pickedSet = new Set(picked.map((p) => p.chunk));
+    for (const item of scored) {
+      if (picked.length >= topK) break;
+      if (pickedSet.has(item.chunk)) continue;
+      picked.push(item);
+    }
+  }
+
+  return picked;
 }
