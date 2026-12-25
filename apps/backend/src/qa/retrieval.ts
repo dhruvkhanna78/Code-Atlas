@@ -13,7 +13,7 @@ const STOP_WORDS = new Set([
   'of', 'and', 'or', 'how', 'what', 'where', 'which', 'who', 'why', 'does', 'do',
   'this', 'that', 'it', 'with', 'from', 'by', 'as', 'be', 'can', 'me',
   'hai', 'hain', 'kya', 'ka', 'ki', 'ke', 'ko', 'se', 'mein', 'aur', 'ya',
-  'yeh', 'woh', 'kaise', 'batao', 'samjhao', 'karo', 'karta', 'karti', 'iso', 'isko',
+  'yeh', 'woh', 'kaise', 'batao', 'samjhao', 'karo', 'karta', 'karti', 'iso', 'isko', 'explain', 'please', 'tell', 'about', 'work', 'works', 'repo', 'repository', 'project', 'codebase',
 ]);
 
 export function tokenize(text: string): string[] {
