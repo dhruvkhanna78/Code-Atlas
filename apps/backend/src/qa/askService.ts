@@ -26,8 +26,10 @@ interface RawCitation {
 }
 
 function isBroadOverviewQuestion(q: string): boolean {
-  return /\b(overview|project|repo|repository|structure|architecture|summary|summarize|explain|kaise kaam|kya karta|brief|short)\b/i.test(
-    q,
+  return (
+    /\b(overview|architecture|folder structure|project structure|summary|summari[sz]e)\b/i.test(q) ||
+    // "explain this repo", "what does the project do", "ye app kya karta hai"
+    /\b(this|the|ye|yeh|is)\s+(project|repo|repository|codebase|app)\b/i.test(q)
   );
 }
 
@@ -42,6 +44,7 @@ function buildRepoOverview(record: StoredRepo): string {
   }
 
   const lines: string[] = [];
+  const readme = record.files.find((f) => /^readme(\.(md|mdx|txt))?$/i.test(f.path));
   lines.push(`Repository: ${record.owner}/${record.name}`);
   lines.push(
     `Files: ${record.files.length} · Symbols: ${record.parsedFiles.reduce(
@@ -75,6 +78,11 @@ function buildRepoOverview(record: StoredRepo): string {
     lines.push('');
     lines.push('Exported symbols (sample):');
     for (const s of exported) lines.push(`  - ${s}`);
+  }
+
+  // The README usually says what the project is for, which file names alone can't.
+  if (readme) {
+    lines.push('', 'README (start):', readme.content.slice(0, 3000));
   }
 
   return lines.join('\n');
@@ -122,13 +130,20 @@ function extractFollowUpContext(
     return Boolean(base && qLower.includes(base));
   });
 
+  // "this repo" is about the whole project, not about the previous answer.
+  const q = currentQuestion.replace(
+    /\b(this|the|ye|yeh|is)\s+(project|repo|repository|codebase|app)\b/gi,
+    '',
+  );
   const followUpSignals =
-    /\b(hinglish|hindi|english|samjhao|batao|short|brief|detail|iso|isko|is file|us file|ye file|same|continue|aur|further|I was talking about|shapes?|objects?|matlab|kaise manage|kaise kaam)\b/i;
+    /\b(this|these|it|its|them|same|above|previous|more|further|continue|that (one|file|function|class)|I was talking about|hinglish|hindi|english|samjhao|iso|isko|iska|isme|us file|ye file|wahi|aur batao|matlab)\b/i;
 
+  // Short length alone is not enough: "where is auth handled?" is a new topic.
   const isFollowUp =
     !mentionsActiveFile &&
-    (followUpSignals.test(currentQuestion) ||
-      (activeFiles.length > 0 && currentQuestion.trim().split(/\s+/).length <= 8));
+    !isBroadOverviewQuestion(currentQuestion) &&
+    (followUpSignals.test(q) ||
+      (activeFiles.length > 0 && q.trim().split(/\s+/).length <= 3));
 
   return { activeFiles, anchorQuestion, isFollowUp };
 }
@@ -317,16 +332,14 @@ export class AskService {
 
     const retrieved = retrieveChunks(record.chunks, retrievalQuery, {
       queryEmbedding,
-      topK: 8,
-      maxPerFile: 2,
+      topK: 14,
+      maxPerFile: 3,
       preferredFiles: isFollowUp ? activeFiles : undefined,
     });
 
     const distinctFiles = new Set(retrieved.map((r) => r.chunk.filePath)).size;
     const needsOverview =
-      isBroadOverviewQuestion(trimmedQuestion) && !isFollowUp
-        ? true
-        : distinctFiles < 2 && !isFollowUp;
+      isBroadOverviewQuestion(trimmedQuestion) || (distinctFiles < 2 && !isFollowUp);
 
     const repoOverview = needsOverview ? buildRepoOverview(record) : undefined;
 
