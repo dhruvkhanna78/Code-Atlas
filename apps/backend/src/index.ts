@@ -32,8 +32,10 @@ const ingestService = new IngestService({
 });
 const app = createApp(config, { store, ingestService, askService, textGenerator });
 
-app.listen(config.port, () => {
+const PORT = process.env.PORT || config.port;
+
+app.listen(Number(PORT), '0.0.0.0', () => {
   console.log(
-    `[code-atlas-backend] Listening on http://localhost:${config.port} (AI configured: ${Boolean(config.geminiApiKey)})`,
+    `[code-atlas-backend] Listening on port ${PORT} (AI configured: ${Boolean(config.geminiApiKey)})`,
   );
 });
