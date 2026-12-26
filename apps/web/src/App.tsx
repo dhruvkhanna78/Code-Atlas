@@ -35,13 +35,12 @@ export default function App() {
     <div className="h-screen overflow-hidden flex flex-col bg-slate-950 text-slate-100">
       <header className="shrink-0 border-b border-slate-800 bg-slate-900/90 px-6 py-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight text-white">
-              Code Atlas
-            </h1>
-            <p className="text-xs text-slate-400">
-              JS/TS repository understanding, multilingual Q&amp;A, and change-impact analysis
-            </p>
+          <div className="flex items-center shrink-0 -ml-1">
+            <img
+              src="/code-atlas-complete-logo.png"
+              alt="CodeAtlas"
+              className="block w-auto h-10 object-cover object-left"
+            />
           </div>
           <div className="flex-1 max-w-2xl">
             <RepoForm
@@ -74,8 +73,8 @@ export default function App() {
               type="button"
               onClick={() => setRightTab('ask')}
               className={`flex-1 py-2.5 ${rightTab === 'ask'
-                  ? 'border-b-2 border-sky-500 text-sky-400 bg-slate-900'
-                  : 'text-slate-400 hover:text-slate-200'
+                ? 'border-b-2 border-sky-500 text-sky-400 bg-slate-900'
+                : 'text-slate-400 hover:text-slate-200'
                 }`}
             >
               Ask Codebase
@@ -84,8 +83,8 @@ export default function App() {
               type="button"
               onClick={() => setRightTab('impact')}
               className={`flex-1 py-2.5 ${rightTab === 'impact'
-                  ? 'border-b-2 border-sky-500 text-sky-400 bg-slate-900'
-                  : 'text-slate-400 hover:text-slate-200'
+                ? 'border-b-2 border-sky-500 text-sky-400 bg-slate-900'
+                : 'text-slate-400 hover:text-slate-200'
                 }`}
             >
               Change Impact
