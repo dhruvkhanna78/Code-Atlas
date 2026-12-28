@@ -305,6 +305,14 @@ This project explores practical concepts in:
 - Integration of external AI APIs.
 - Deployment and environment configuration.
 
+## Live Demo
+
+Explore the deployed application:
+
+**[Launch CodeAtlas](https://code-atlas-fhx1.onrender.com)**
+
+[Backend API](https://code-atlas-backend.onrender.com/api/health)
+
 ## Author
 
 **Dhruv Khanna**
